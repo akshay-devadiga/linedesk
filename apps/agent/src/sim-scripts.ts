@@ -1,18 +1,47 @@
 // Scripted calls for the simulator. `{greeting}` is replaced by the assistant's configured greeting.
-import type { CallResult, Speaker } from './call-session.ts'
+import { callAppendTranscript, callFinish, callStart } from '@linedesk/actions'
+import { z } from 'zod'
 
-export interface SimLine {
-  speaker: Speaker
-  text: string
-  /** Set on system lines: the tool the assistant used. */
-  tool?: string
-}
+/**
+ * A scripted call: the scripts below, and a JSON file (`simulate --file`), checked with this schema. The caller's
+ * number, the speaker, the text and the result use the call actions' own schemas, so a file the API would refuse is
+ * refused here first, naming the field. Strict at the top level, in each line and in the result: a misspelt key there
+ * is an error, not silently dropped (inside `actionItems` and `fields` unknown keys are dropped, as the API drops
+ * them). The result leaves out `callId` (the simulator supplies it) and what only the voice agent sends:
+ * `awaitTranscript` would hold the call's news for a corrected transcript that never comes, and `keySources`,
+ * `endedAgoMs`, `notReached` and `notReachedReason` do nothing for a simulated call, so a file naming them is refused.
+ */
+export const simScriptSchema = z.strictObject({
+  from: callStart.input.shape.from,
+  lines: z
+    .array(
+      z
+        .strictObject({
+          speaker: callAppendTranscript.input.shape.speaker,
+          text: callAppendTranscript.input.shape.text,
+          /** Set on system lines: the tool the assistant used. */
+          tool: z.string().min(1).optional(),
+        })
+        .refine(line => line.tool === undefined || line.speaker === 'system', {
+          message: 'tool is only for system lines',
+          path: ['tool'],
+        }),
+    )
+    .min(1),
+  result: z.strictObject(
+    callFinish.input.omit({
+      callId: true,
+      keySources: true,
+      awaitTranscript: true,
+      endedAgoMs: true,
+      notReached: true,
+      notReachedReason: true,
+    }).shape,
+  ),
+})
 
-export interface SimScript {
-  from: string
-  lines: SimLine[]
-  result: CallResult
-}
+export type SimScript = z.input<typeof simScriptSchema>
+export type SimLine = SimScript['lines'][number]
 
 const agent = (text: string): SimLine => ({ speaker: 'agent', text })
 const caller = (text: string): SimLine => ({ speaker: 'caller', text })
@@ -125,3 +154,16 @@ export const simScripts = {
 } satisfies Record<string, SimScript>
 
 export type SimScriptName = keyof typeof simScripts
+
+/** The script in a file's text; the error names the file and every field that is wrong. */
+export function parseSimScript(text: string, file: string): SimScript {
+  let json: unknown
+  try {
+    json = JSON.parse(text)
+  } catch (e) {
+    throw new Error(`${file} is not valid JSON: ${e instanceof Error ? e.message : String(e)}`)
+  }
+  const parsed = simScriptSchema.safeParse(json)
+  if (!parsed.success) throw new Error(`${file} is not a valid call script:\n${z.prettifyError(parsed.error)}`)
+  return parsed.data
+}

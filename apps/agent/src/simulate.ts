@@ -1,13 +1,15 @@
 // Plays a scripted call through the real API, so the inbox shows a live call without any
-// telephony or speech provider. Usage: pnpm --filter @linedesk/agent simulate [script] [--fast] [--to <number>]
+// telephony or speech provider. Usage: pnpm --filter @linedesk/agent simulate [script | --file <path>] [--fast] [--to <number>]
 // The number dialled: --to, else SIM_TO_NUMBER, else the install's only Linedesk number.
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { callListNumbers } from '@linedesk/actions'
 import { ActionError, apiClientFromEnv, type ApiClient } from './api-client.ts'
 import { startCall } from './call-session.ts'
 import { runScript } from './env.ts'
 import { FALLBACK_GREETING } from './prompt.ts'
-import { simScripts, type SimLine, type SimScript } from './sim-scripts.ts'
+import { parseSimScript, simScripts, type SimLine, type SimScript } from './sim-scripts.ts'
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -36,9 +38,10 @@ export async function playScript(api: ApiClient, script: SimScript, { to, wait =
   return call.callId
 }
 
-export const usage = `Usage: pnpm --filter @linedesk/agent simulate [script] [--fast] [--to <number>]
+export const usage = `Usage: pnpm --filter @linedesk/agent simulate [script | --file <path>] [--fast] [--to <number>]
 
 Options:
+  --file <path>   play the script in a JSON file instead (example: apps/agent/src/sim-scripts.example.json)
   --to <number>   the number to dial (else SIM_TO_NUMBER or the install's only number)
   --fast          do not wait between lines
   --list          print the scripts and exit
@@ -49,23 +52,60 @@ ${Object.entries(simScripts)
   .map(([name, script]) => `  ${name.padEnd(8)} from ${script.from}, outcome ${script.result.outcome}`)
   .join('\n')}`
 
-const knownFlags = new Set(['--fast', '--help', '-h', '--list', '--to'])
+const valueFlags = ['--to', '--file']
+const knownFlags = new Set(['--fast', '--help', '-h', '--list', ...valueFlags])
 
-/** `--to <number>` or `--to=<number>`; the rest are the script name and flags. */
+/**
+ * The value of `<flag> <value>` or `<flag>=<value>`, and the args without them. The value is null when it is missing,
+ * empty or another flag (`--file --fast`). A flag given twice is refused.
+ */
+function takeValue(args: string[], flag: string) {
+  const isFlag = (a: string) => a === flag || a.startsWith(`${flag}=`)
+  const at = args.findIndex(isFlag)
+  if (at < 0) return { value: undefined, rest: args }
+  if (args.findIndex((a, i) => i > at && isFlag(a)) >= 0) throw new Error(`${flag} is given more than once.`)
+  const inline = args[at]!.startsWith(`${flag}=`)
+  const next = args[at + 1]
+  const value = inline ? args[at]!.slice(flag.length + 1) : next?.startsWith('-') ? undefined : next
+  return { value: value || null, rest: args.filter((_, i) => i !== at && (inline || !value || i !== at + 1)) }
+}
+
+/** `--to <number>` and `--file <path>`, each also as `--flag=value`; the rest are the script name and flags. */
 export function parseArgs(args: string[]) {
-  const unknown = args.find(a => a.startsWith('-') && !knownFlags.has(a) && !a.startsWith('--to='))
+  const unknown = args.find(
+    a => a.startsWith('-') && !knownFlags.has(a) && !valueFlags.some(flag => a.startsWith(`${flag}=`)),
+  )
   if (unknown) throw new Error(`unknown flag "${unknown}". See --help.`)
-  const at = args.findIndex(a => a === '--to' || a.startsWith('--to='))
-  const to = at < 0 ? undefined : args[at]!.startsWith('--to=') ? args[at]!.slice(5) : args[at + 1]
-  if (at >= 0 && !to) throw new Error('--to needs a number: --to <your Linedesk number>')
-  const rest = at < 0 ? args : args.filter((_, i) => i !== at && !(args[at] === '--to' && i === at + 1))
+  const { value: to, rest: afterTo } = takeValue(args, '--to')
+  if (to === null) throw new Error('--to needs a number: --to <your Linedesk number>')
+  const { value: file, rest } = takeValue(afterTo, '--file')
+  if (file === null) throw new Error('--file needs a path: --file <call script>.json')
+  const named = rest.find(a => !a.startsWith('-'))
+  if (file && named) throw new Error(`give a script name or --file, not both ("${named}" and --file ${file}).`)
   return {
     to,
+    file,
     fast: rest.includes('--fast'),
     help: rest.includes('--help') || rest.includes('-h'),
     list: rest.includes('--list'),
-    name: rest.find(a => !a.startsWith('-')) ?? 'leak',
+    name: named ?? 'leak',
   }
+}
+
+/**
+ * The script in a JSON file. A relative path is from the folder the command was run in: pnpm runs the script with
+ * apps/agent as its working folder, and INIT_CWD keeps the folder pnpm was started from.
+ */
+export async function readSimScript(file: string, cwd = process.env.INIT_CWD || process.cwd()): Promise<SimScript> {
+  const path = resolve(cwd, file)
+  let text: string
+  try {
+    text = await readFile(path, 'utf8')
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    throw new Error(`cannot read ${path}: ${code === 'ENOENT' ? 'no such file' : e instanceof Error ? e.message : e}`)
+  }
+  return parseSimScript(text, path)
 }
 
 /** The number to dial when none is given: the install's only Linedesk number; otherwise says what to pass. */
@@ -94,7 +134,7 @@ export function explain(e: unknown): unknown {
 }
 
 async function main() {
-  const { to: given, fast, help, list, name } = parseArgs(process.argv.slice(2))
+  const { to: given, file, fast, help, list, name } = parseArgs(process.argv.slice(2))
   if (help) {
     console.log(usage)
     return
@@ -104,12 +144,14 @@ async function main() {
       console.log(`${script.padEnd(10)} from ${from}, outcome ${result.outcome}`)
     return
   }
-  if (!Object.hasOwn(simScripts, name)) {
-    throw new Error(`unknown script "${name}". Available: ${Object.keys(simScripts).join(', ')}`)
+  if (!file && !Object.hasOwn(simScripts, name)) {
+    throw new Error(`unknown script "${name}". Available: ${Object.keys(simScripts).join(', ')}, or --file <path>`)
   }
+  // The file is read and checked before anything is sent: a broken file never starts a call.
+  const script = file ? await readSimScript(file) : simScripts[name as keyof typeof simScripts]
   const api = apiClientFromEnv()
   try {
-    await playScript(api, simScripts[name as keyof typeof simScripts], {
+    await playScript(api, script, {
       to: given ?? process.env.SIM_TO_NUMBER ?? (await defaultNumber(api)),
       wait: fast ? async () => {} : sleep,
       log: console.log,

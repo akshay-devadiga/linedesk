@@ -1,7 +1,8 @@
+import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 import { ActionError, createApiClient } from './api-client.ts'
-import { simScripts } from './sim-scripts.ts'
-import { defaultNumber, explain, parseArgs, playScript } from './simulate.ts'
+import { parseSimScript, simScriptSchema, simScripts } from './sim-scripts.ts'
+import { defaultNumber, explain, parseArgs, playScript, readSimScript } from './simulate.ts'
 
 type Sent = { action: string; body: any; headers: Record<string, string> }
 
@@ -97,4 +98,103 @@ test('a wrong number or token says what to do', () => {
   expect((explain(new ActionError('call.listNumbers', 401, 'not signed in or no workspace')) as Error).message).toBe(
     "AGENT_API_TOKEN does not match the API's. Use the same value as the API's .env.",
   )
+})
+
+test('--file takes a path in either form; a script name with it, or no path, is refused', () => {
+  expect(parseArgs(['--file', 'my-call.json', '--fast'])).toMatchObject({ file: 'my-call.json', fast: true })
+  expect(parseArgs(['--file=my-call.json', '--to', '+15550100000'])).toMatchObject({
+    file: 'my-call.json',
+    to: '+15550100000',
+  })
+  expect(parseArgs(['booking']).file).toBeUndefined()
+  expect(() => parseArgs(['--file'])).toThrow('--file needs a path')
+  expect(() => parseArgs(['--file='])).toThrow('--file needs a path')
+  expect(() => parseArgs(['booking', '--file', 'my-call.json'])).toThrow('give a script name or --file, not both')
+})
+
+test('a flag is never read as the value of --file or --to, and neither is given twice', () => {
+  expect(() => parseArgs(['--file', '--fast'])).toThrow('--file needs a path')
+  expect(() => parseArgs(['--to', '--file', 'my-call.json'])).toThrow('--to needs a number')
+  expect(() => parseArgs(['--file', 'a.json', '--file=b.json'])).toThrow('--file is given more than once')
+  expect(() => parseArgs(['--to', '+15550100000', '--to', '+15550100001'])).toThrow('--to is given more than once')
+})
+
+test('the built-in scripts pass the same check as a file', () => {
+  for (const script of Object.values(simScripts)) expect(simScriptSchema.safeParse(script).error).toBeUndefined()
+})
+
+const example = fileURLToPath(new URL('./sim-scripts.example.json', import.meta.url))
+
+test('the example file is valid and plays like a built-in script', async () => {
+  const script = await readSimScript(example)
+  const sent: Sent[] = []
+  await playScript(fakeApi(sent), script, { to: '+15035550142', wait: async () => {} })
+
+  expect(sent.map(s => s.action)).toEqual([
+    'call.start',
+    ...script.lines.map(() => 'call.appendTranscript'),
+    'call.finish',
+  ])
+  expect(sent[0]!.body).toEqual({ from: '+15035550134', to: '+15035550142', source: 'simulated' })
+  expect(sent.find(s => s.body.toolEvent)?.body.toolEvent).toEqual({
+    tool: 'call.takeMessage',
+    label: 'Took a message',
+  })
+  expect(sent.at(-1)!.body).toMatchObject({ callId: 'call_1', outcome: 'callback', callerName: 'Lucía Ramírez' })
+})
+
+test('a relative path is read from the folder the command was run in', async () => {
+  const script = await readSimScript('./src/sim-scripts.example.json', fileURLToPath(new URL('..', import.meta.url)))
+  expect(script.from).toBe('+15035550134')
+})
+
+test('an invalid file is refused with every wrong field named', () => {
+  const file = JSON.stringify({
+    from: '+15035550100',
+    lines: [
+      { speaker: 'agent', text: '{greeting}' },
+      { speaker: 'robot', text: 'Let me check.' },
+    ],
+    result: { outcome: 'banana', actionItems: [{ done: true }] },
+  })
+  let message = ''
+  try {
+    parseSimScript(file, 'my-call.json')
+  } catch (e) {
+    message = (e as Error).message
+  }
+  expect(message).toMatch(/^my-call\.json is not a valid call script:/)
+  expect(message).toContain('at lines[1].speaker')
+  expect(message).toContain('at result.outcome')
+  expect(message).toContain('at result.actionItems[0].text')
+})
+
+test('a misspelt key, a file that is not JSON, and a missing file each say what is wrong', async () => {
+  const misspelt = JSON.stringify({
+    from: '+15035550100',
+    lines: [{ speaker: 'caller', text: 'Hi' }],
+    result: { outcome: 'message', sumary: 'Wants a call back.' },
+  })
+  expect(() => parseSimScript(misspelt, 'my-call.json')).toThrow(/Unrecognized key: "sumary"[\s\S]*at result/)
+  expect(() => parseSimScript('{ "from": ', 'my-call.json')).toThrow('my-call.json is not valid JSON')
+  await expect(readSimScript('no-such-call.json', '/tmp')).rejects.toThrow(
+    'cannot read /tmp/no-such-call.json: no such file',
+  )
+})
+
+test("a tool on a line that is not the system's, and what only the voice agent sends, are refused", () => {
+  const file = JSON.stringify({
+    from: '+15035550100',
+    lines: [{ speaker: 'caller', text: 'Hi', tool: 'call.flagUrgent' }],
+    result: { outcome: 'message', awaitTranscript: true, notReached: true },
+  })
+  let message = ''
+  try {
+    parseSimScript(file, 'my-call.json')
+  } catch (e) {
+    message = (e as Error).message
+  }
+  expect(message).toContain('tool is only for system lines')
+  expect(message).toContain('at lines[0].tool')
+  expect(message).toMatch(/Unrecognized keys: "awaitTranscript", "notReached"[\s\S]*at result/)
 })

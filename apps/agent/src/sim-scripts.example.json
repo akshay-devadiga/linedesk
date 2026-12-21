@@ -1,0 +1,26 @@
+{
+  "from": "+15035550134",
+  "lines": [
+    { "speaker": "agent", "text": "{greeting}" },
+    { "speaker": "caller", "text": "Hola, ¿hablan español? Tengo una fuga debajo del fregadero de la cocina." },
+    { "speaker": "agent", "text": "Sí, claro. ¿El agua sigue saliendo ahora mismo?" },
+    { "speaker": "caller", "text": "Solo gotea un poco. Puse un cubo debajo." },
+    { "speaker": "agent", "text": "Entendido. ¿Me puede dar su nombre y la dirección?" },
+    { "speaker": "caller", "text": "Lucía Ramírez, 1450 Northeast Alberta Street." },
+    { "speaker": "system", "text": "Took a message", "tool": "call.takeMessage" },
+    { "speaker": "agent", "text": "Gracias, Lucía. Mike le llamará hoy para acordar una visita." },
+    { "speaker": "caller", "text": "Perfecto, gracias." }
+  ],
+  "result": {
+    "outcome": "callback",
+    "urgency": "normal",
+    "callerName": "Lucía Ramírez",
+    "title": "Slow leak under the kitchen sink",
+    "summary": "The caller spoke Spanish. A slow drip under the kitchen sink is caught in a bucket for now; she wants a visit and a call back today to arrange a time.",
+    "actionItems": [{ "text": "Call Lucía back today, in Spanish if possible, to arrange a visit" }],
+    "fields": [
+      { "label": "Address", "value": "1450 NE Alberta St, Portland" },
+      { "label": "Language", "value": "Spanish" }
+    ]
+  }
+}

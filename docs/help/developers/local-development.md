@@ -3,7 +3,7 @@ title: Local development
 description: Run Linedesk from a checkout on your own machine, with demo data, and simulate a call without any provider keys.
 topic: dev-contribute
 order: 1
-updated: 2026-12-05
+updated: 2026-12-22
 ---
 
 Run the API, the web app and the database from a checkout to change the code and try it at once. To run the finished product instead, see [Try it locally](try-locally.md).
@@ -77,6 +77,8 @@ pnpm --filter @linedesk/agent simulate
 ```
 
 It calls the install's only Linedesk number. With more than one number, add `--to <number>`. Scenarios: `leak`, `booking`, `message`, `hangup`, for example `pnpm --filter @linedesk/agent simulate booking`. The call shows in the inbox like a phone call, but never counts as a real one.
+
+To try a call of your own, write it as a JSON file and play it with `--file`, for example `pnpm --filter @linedesk/agent simulate --file apps/agent/src/sim-scripts.example.json`. The file has the caller's number (`from`), the lines of the conversation (`lines`) and how the call ended (`result`); the example shows every part. A file with a mistake is refused before the call starts, and the message names each field that is wrong.
 
 To talk to the assistant yourself, use **Start test call** in the assistant's settings. It needs the voice services (`pnpm voice:up`) and the agent worker (`pnpm --filter @linedesk/agent worker`), with speech, language model and voice set up under Server admin › Providers.
 
